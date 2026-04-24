@@ -1,0 +1,698 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Gas Simulation</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{height:100%;background:#1a1a1a;color:#ccc;font:12px/1.4 monospace;overflow:hidden}
+#app{display:grid;grid-template-columns:1fr 300px;height:100vh}
+#canvas{display:block;width:100%;height:100%}
+#panel{padding:8px;overflow-y:auto;border-left:1px solid #333;background:#1c1c1c;display:flex;flex-direction:column;gap:8px}
+.sec h3{font-size:10px;text-transform:uppercase;color:#666;margin-bottom:5px;border-bottom:1px solid #2e2e2e;padding-bottom:2px}
+.row{display:flex;justify-content:space-between;align-items:center;margin-bottom:3px;gap:4px;font-size:11px}
+.row span.lbl{flex:0 0 80px;color:#aaa}
+.row input[type=range]{flex:1;min-width:0}
+.row .val{flex:0 0 38px;text-align:right;color:#9cf}
+.row input[type=number]{width:52px;background:#222;color:#ccc;border:1px solid #3a3a3a;padding:1px 3px}
+.row input[type=checkbox]{margin-right:4px}
+.btns{display:flex;gap:6px;margin-top:4px}
+button{background:#2a2a2a;color:#ccc;border:1px solid #444;padding:3px 10px;cursor:pointer;font:11px monospace}
+button:hover{background:#383838}
+.stat{display:flex;justify-content:space-between;font-size:11px;margin-bottom:2px}
+.sv{color:#9cf;font-variant-numeric:tabular-nums}
+.dim{color:#444;font-style:italic;font-size:11px}
+</style>
+</head>
+<body>
+<div id="app">
+  <canvas id="canvas"></canvas>
+  <div id="panel">
+
+    <div class="sec">
+      <h3>Simulation</h3>
+      <div class="row"><span class="lbl">N</span><input type="range" id="slN" min="10" max="5000" value="2000" step="10"><input type="number" id="numN" min="10" max="5000" value="2000"></div>
+      <div class="row"><span class="lbl" title="Only affects particles spawned by Reset or N↑; does not alter existing velocities">Spawn spd ×</span><input type="range" id="slSpd" min="0.1" max="10" value="1" step="0.1"><span class="val" id="vSpd">1.0</span></div>
+      <div class="row"><span class="lbl">Time ×</span><input type="range" id="slTime" min="0.1" max="3" value="1" step="0.1"><span class="val" id="vTime">1.0</span></div>
+      <div class="row"><span class="lbl">Stats win (s)</span><input type="range" id="slWin" min="1" max="100" value="1" step="1"><span class="val" id="vWin">1</span></div>
+      <div class="btns"><button id="btnPause">Pause</button><button id="btnReset">Reset</button></div>
+    </div>
+
+    <div class="sec">
+      <h3>Inner Box</h3>
+      <div class="row"><label><input type="checkbox" id="chkInner" checked>Enable</label></div>
+      <div class="row"><span class="lbl">W frac</span><input type="range" id="slIW" min="0.05" max="0.9" value="0.5" step="0.01"><span class="val" id="vIW">0.50</span></div>
+      <div class="row"><span class="lbl">H frac</span><input type="range" id="slIH" min="0.05" max="0.9" value="0.5" step="0.01"><span class="val" id="vIH">0.50</span></div>
+      <div class="row"><span class="lbl">ax (px)</span><input type="range" id="slAx" min="0" max="300" value="0" step="1"><span class="val" id="vAx">0</span></div>
+      <div class="row"><span class="lbl">ay (px)</span><input type="range" id="slAy" min="0" max="300" value="0" step="1"><span class="val" id="vAy">0</span></div>
+      <div class="row"><span class="lbl">fx (Hz)</span><input type="range" id="slFx" min="0" max="5" value="0" step="0.1"><span class="val" id="vFx">0.0</span></div>
+      <div class="row"><span class="lbl">fy (Hz)</span><input type="range" id="slFy" min="0" max="5" value="1" step="0.1"><span class="val" id="vFy">1.0</span></div>
+      <div class="row"><span class="lbl">φx (rad)</span><input type="range" id="slPhix" min="0" max="6.283" value="0" step="0.05"><span class="val" id="vPhix">0.00</span></div>
+      <div class="row"><span class="lbl">φy (rad)</span><input type="range" id="slPhiy" min="0" max="6.283" value="0" step="0.05"><span class="val" id="vPhiy">0.00</span></div>
+    </div>
+
+    <div class="sec">
+      <h3>Global Stats</h3>
+      <div class="stat">Particles<span class="sv" id="gN">—</span></div>
+      <div class="stat"><span id="gSpdLbl">Avg speed (px/s)</span><span class="sv" id="gSpd">—</span></div>
+      <div class="stat"><span id="gKELbl">Mean KE (arb)</span><span class="sv" id="gKE">—</span></div>
+      <div class="stat"><span id="gPwfLbl">P wall-flux</span><span class="sv" id="gPwf">—</span></div>
+      <div class="stat"><span id="gPktLbl">P kin-theory</span><span class="sv" id="gPkt">—</span></div>
+    </div>
+
+    <div class="sec">
+      <h3>Selection Stats</h3>
+      <div id="selPanel"><span class="dim">Draw a rectangle on canvas (drag)</span></div>
+    </div>
+
+  </div>
+</div>
+<script>
+'use strict';
+// === constants ===
+const BASE_SPEED = 200;
+const PAD = 20;
+const TAU = Math.PI * 2;
+
+// === config ===
+const CFG = {
+  N: 2000, speedScale: 1.0, timeScale: 1.0, paused: false,
+  innerEnabled: true, innerWFrac: 0.5, innerHFrac: 0.5,
+  ax: 0, ay: 0, fx: 0, fy: 1, phix: 0, phiy: 0,
+  statsWindow: 1, // seconds for pressure / enter / leave averaging
+};
+
+// === canvas / boxes ===
+const canvas = document.getElementById('canvas');
+const ctx = canvas.getContext('2d');
+let mainBox = { x: PAD, y: PAD, w: 0, h: 0 };
+let ib = { cx0:0,cy0:0,w:0,h:0, cx:0,cy:0,vx:0,vy:0 }; // inner box
+
+// === particles (typed arrays) ===
+let N = CFG.N;
+let X = new Float32Array(N), Y = new Float32Array(N);
+let VX = new Float32Array(N), VY = new Float32Array(N);
+let prevInside = new Uint8Array(N); // selection membership
+
+// Maxwell speed draw: magnitude ~ Rayleigh => |v| = BASE_SPEED*scale*sqrt(-2*ln(U))
+function maxwellSpeed(scale) {
+  let u = Math.random(); if (u < 1e-10) u = 1e-10;
+  return scale * BASE_SPEED * Math.sqrt(-2 * Math.log(u));
+}
+
+function isInsideIB(x, y) {
+  if (!CFG.innerEnabled) return false;
+  const hw = ib.w*0.5, hh = ib.h*0.5;
+  return x > ib.cx-hw && x < ib.cx+hw && y > ib.cy-hh && y < ib.cy+hh;
+}
+
+// place a particle randomly inside mainBox, outside inner box
+function randPos(mx, my, mw, mh) {
+  let x, y, tries = 0;
+  do {
+    x = mx + Math.random() * mw;
+    y = my + Math.random() * mh;
+  } while (isInsideIB(x, y) && ++tries < 500);
+  return [x, y];
+}
+
+function spawnExtraParticles(start, end) {
+  const { x:mx, y:my, w:mw, h:mh } = mainBox;
+  const scale = CFG.speedScale;
+  for (let i = start; i < end; i++) {
+    const [px, py] = randPos(mx, my, mw, mh);
+    X[i] = px; Y[i] = py;
+    const spd = maxwellSpeed(scale);
+    const ang = Math.random() * TAU;
+    VX[i] = spd * Math.cos(ang);
+    VY[i] = spd * Math.sin(ang);
+  }
+}
+
+function createParticles() {
+  spawnExtraParticles(0, N);
+}
+
+// === stats buffers (8192 slots covers 100 s at 60 FPS with margin) ===
+const BUF = 8192;
+let gpBuf  = new Float64Array(BUF * 2); // wall-flux impulse
+let entBuf = new Float64Array(BUF * 2);
+let lvBuf  = new Float64Array(BUF * 2);
+// per-frame snapshots for windowed averaging
+let gSpdBuf = new Float64Array(BUF * 2), gKEBuf  = new Float64Array(BUF * 2), gPktBuf = new Float64Array(BUF * 2);
+let sSpdBuf = new Float64Array(BUF * 2), sKEBuf  = new Float64Array(BUF * 2), sPktBuf = new Float64Array(BUF * 2);
+
+// bufPush: mutates state array [head, count] in-place — no allocation
+function bufPush(buf, state, t, val) {
+  const idx = state[0];
+  buf[idx*2] = t; buf[idx*2+1] = val;
+  state[0] = (idx + 1) % BUF;
+  if (state[1] < BUF) state[1]++;
+}
+// state arrays: [head, count]
+const gpState  = new Int32Array(2);
+const entState = new Int32Array(2);
+const lvState  = new Int32Array(2);
+const gSpdState = new Int32Array(2), gKEState  = new Int32Array(2), gPktState = new Int32Array(2);
+const sSpdState = new Int32Array(2), sKEState  = new Int32Array(2), sPktState = new Int32Array(2);
+
+// iterate newest→oldest; sets _liveSpan = actual seconds covered by in-window data
+let _liveSpan = 0;
+function bufSum(buf, state, now, win) {
+  let sum = 0, oldestT = -1;
+  const count = state[1], head = state[0];
+  const cutoff = now - win;
+  for (let i = 0; i < count; i++) {
+    const idx = (head - 1 - i + BUF) % BUF;
+    const t = buf[idx*2];
+    if (t < cutoff) break;
+    sum += buf[idx*2+1];
+    oldestT = t;
+  }
+  _liveSpan = oldestT >= 0 ? now - oldestT : 0;
+  return sum;
+}
+
+function bufAvg(buf, state, now, win) {
+  let sum = 0, cnt = 0;
+  const count = state[1], head = state[0];
+  const cutoff = now - win;
+  for (let i = 0; i < count; i++) {
+    const idx = (head - 1 - i + BUF) % BUF;
+    if (buf[idx*2] < cutoff) break;
+    sum += buf[idx*2+1]; cnt++;
+  }
+  return cnt > 0 ? sum / cnt : 0;
+}
+
+function clearBuffers() {
+  gpState[0]=0;   gpState[1]=0;
+  entState[0]=0;  entState[1]=0;
+  lvState[0]=0;   lvState[1]=0;
+  gSpdState[0]=0; gSpdState[1]=0;
+  gKEState[0]=0;  gKEState[1]=0;
+  gPktState[0]=0; gPktState[1]=0;
+  sSpdState[0]=0; sSpdState[1]=0;
+  sKEState[0]=0;  sKEState[1]=0;
+  sPktState[0]=0; sPktState[1]=0;
+  prevInside.fill(0);
+}
+
+// === reset (hard) ===
+function resetSimulation() {
+  N = CFG.N;
+  X = new Float32Array(N); Y = new Float32Array(N);
+  VX = new Float32Array(N); VY = new Float32Array(N);
+  prevInside = new Uint8Array(N);
+  updateInnerBoxGeometry();
+  ib.cx = ib.cx0; ib.cy = ib.cy0; ib.vx = 0; ib.vy = 0;
+  simTime = 0;
+  clearBuffers();
+  createParticles();
+}
+
+// === resize ===
+function resizeCanvas() {
+  const r = canvas.getBoundingClientRect();
+  const newW = Math.floor(r.width), newH = Math.floor(r.height);
+  const oldMW = mainBox.w, oldMH = mainBox.h;
+  const oldMX = mainBox.x, oldMY = mainBox.y;
+  canvas.width = newW; canvas.height = newH;
+  mainBox = { x: PAD, y: PAD, w: newW - 2*PAD, h: newH - 2*PAD };
+  initImageData();
+  const scx = oldMW > 0 ? mainBox.w / oldMW : 1;
+  const scy = oldMH > 0 ? mainBox.h / oldMH : 1;
+  // rescale particle positions proportionally within main box
+  if (oldMW > 0 && oldMH > 0) {
+    for (let i = 0; i < N; i++) {
+      X[i] = PAD + (X[i] - oldMX) * scx;
+      Y[i] = PAD + (Y[i] - oldMY) * scy;
+    }
+  }
+  // rescale oscillation amplitudes (stored in px)
+  CFG.ax = CFG.ax * scx; CFG.ay = CFG.ay * scy;
+  document.getElementById('slAx').value = CFG.ax.toFixed(0);
+  document.getElementById('slAy').value = CFG.ay.toFixed(0);
+  document.getElementById('vAx').textContent = Math.round(CFG.ax);
+  document.getElementById('vAy').textContent = Math.round(CFG.ay);
+  // rescale selection rectangle
+  if (sel.active || sel.dragging) {
+    sel.x  = PAD + (sel.x  - oldMX) * scx;
+    sel.y  = PAD + (sel.y  - oldMY) * scy;
+    sel.w *= scx; sel.h *= scy;
+    sel.x0 = sel.x; sel.y0 = sel.y;
+    sel._x1 = sel.x + sel.w; sel._y1 = sel.y + sel.h;
+  }
+  updateInnerBoxGeometry();
+  // reposition inner box current center proportionally
+  ib.cx = PAD + (ib.cx - oldMX) * scx;
+  ib.cy = PAD + (ib.cy - oldMY) * scy;
+  // keep amplitude slider maxes in sync with canvas size
+  document.getElementById('slAx').max = Math.round(mainBox.w * 0.45);
+  document.getElementById('slAy').max = Math.round(mainBox.h * 0.45);
+}
+
+function updateInnerBoxGeometry() {
+  const mb = mainBox;
+  ib.w   = mb.w * CFG.innerWFrac;
+  ib.h   = mb.h * CFG.innerHFrac;
+  ib.cx0 = mb.x + mb.w * 0.5;
+  ib.cy0 = mb.y + mb.h - ib.h * 0.5 - 10; // rest at bottom: box just touches floor
+}
+
+// === ImageData renderer ===
+let imgData = null, pixels = null;
+const BG_PX = 0xFF111111; // ABGR little-endian: #111 opaque
+const PT_PX  = 0xFFFFFFFF;
+
+function initImageData() {
+  imgData = ctx.createImageData(canvas.width, canvas.height);
+  pixels  = new Uint32Array(imgData.data.buffer);
+}
+
+// fills background and paints particles into imgData, then blits
+function drawParticles() {
+  if (!pixels || pixels.length !== canvas.width * canvas.height) initImageData();
+  pixels.fill(BG_PX);
+  const W = canvas.width, H = canvas.height;
+  for (let i = 0; i < N; i++) {
+    const px = X[i]|0, py = Y[i]|0;
+    if (px >= 0 && py >= 0 && px < W && py < H) pixels[py * W + px] = PT_PX;
+  }
+  ctx.putImageData(imgData, 0, 0);
+}
+
+function render() {
+  drawParticles(); // fills background + blits particles via ImageData
+  // main box frame
+  ctx.strokeStyle = '#555';
+  ctx.lineWidth = 1;
+  ctx.strokeRect(mainBox.x + 0.5, mainBox.y + 0.5, mainBox.w, mainBox.h);
+  // inner box
+  if (CFG.innerEnabled) {
+    const l = ib.cx - ib.w*0.5, t = ib.cy - ib.h*0.5;
+    ctx.strokeStyle = '#f90';
+    ctx.strokeRect(l + 0.5, t + 0.5, ib.w, ib.h);
+  }
+  // selection overlay
+  drawSelection();
+  // HUD
+  ctx.fillStyle = 'rgba(0,0,0,0.55)';
+  ctx.fillRect(mainBox.x + 2, mainBox.y + 2, 148, 28);
+  ctx.fillStyle = '#8c8';
+  ctx.font = '11px monospace';
+  ctx.fillText(`FPS: ${fps.toFixed(0)}  tick: ${tickMs.toFixed(1)} ms`, mainBox.x + 6, mainBox.y + 13);
+  ctx.fillStyle = CFG.paused ? '#fa0' : '#8c8';
+  ctx.fillText(CFG.paused ? 'PAUSED' : `N: ${N}`, mainBox.x + 6, mainBox.y + 25);
+}
+
+// === UI binding (stubs — wired fully in T2+) ===
+function bindSlider(sliderId, numOrSpanId, key, fmt, onChange) {
+  const sl = document.getElementById(sliderId);
+  const out = document.getElementById(numOrSpanId);
+  const isNum = out && out.tagName === 'INPUT';
+  function update(v) {
+    CFG[key] = v;
+    if (out) { if (isNum) out.value = v; else out.textContent = fmt(v); }
+    if (onChange) onChange(v);
+  }
+  sl.addEventListener('input', () => update(parseFloat(sl.value)));
+  if (isNum) out.addEventListener('change', () => {
+    sl.value = out.value;
+    update(parseFloat(out.value));
+  });
+  update(parseFloat(sl.value));
+}
+const f1 = v => v.toFixed(1);
+const f2 = v => v.toFixed(2);
+const fi = v => Math.round(v);
+bindSlider('slSpd',  'vSpd',  'speedScale',  f1);
+bindSlider('slTime', 'vTime', 'timeScale',   f1);
+bindSlider('slWin',  'vWin',  'statsWindow', fi);
+bindSlider('slIW', 'vIW', 'innerWFrac', f2, () => { updateInnerBoxGeometry(); softPushOut(); });
+bindSlider('slIH', 'vIH', 'innerHFrac', f2, () => { updateInnerBoxGeometry(); softPushOut(); });
+bindSlider('slAx',   'vAx',   'ax',  fi);
+bindSlider('slAy',   'vAy',   'ay',  fi);
+bindSlider('slFx',   'vFx',   'fx',  f1);
+bindSlider('slFy',   'vFy',   'fy',  f1);
+bindSlider('slPhix', 'vPhix', 'phix', f2);
+bindSlider('slPhiy', 'vPhiy', 'phiy', f2);
+// N slider — soft re-init
+function softReinitN(newN) {
+  if (newN === N) return;
+  if (newN > N) {
+    const bigX = new Float32Array(newN), bigY = new Float32Array(newN);
+    const bigVX = new Float32Array(newN), bigVY = new Float32Array(newN);
+    const bigPI = new Uint8Array(newN);
+    bigX.set(X); bigY.set(Y); bigVX.set(VX); bigVY.set(VY); bigPI.set(prevInside);
+    X=bigX; Y=bigY; VX=bigVX; VY=bigVY; prevInside=bigPI;
+    const old = N; N = newN; CFG.N = newN;
+    spawnExtraParticles(old, newN);
+  } else {
+    // truncate — views into existing arrays
+    N = newN; CFG.N = newN;
+    X=X.slice(0,N); Y=Y.slice(0,N); VX=VX.slice(0,N); VY=VY.slice(0,N);
+    prevInside=prevInside.slice(0,N);
+  }
+}
+const slN = document.getElementById('slN'), numN = document.getElementById('numN');
+slN.addEventListener('input',  () => { numN.value = slN.value; softReinitN(parseInt(slN.value)); });
+numN.addEventListener('change', () => { slN.value = numN.value; softReinitN(parseInt(numN.value)); });
+document.getElementById('chkInner').addEventListener('change', e => { CFG.innerEnabled = e.target.checked; });
+document.getElementById('btnPause').addEventListener('click', () => {
+  CFG.paused = !CFG.paused;
+  document.getElementById('btnPause').textContent = CFG.paused ? 'Resume' : 'Pause';
+});
+document.getElementById('btnReset').addEventListener('click', resetSimulation);
+
+// === soft push-out (shared by size change & resize) ===
+function softPushOut() {
+  const { x:mx, y:my, w:mw, h:mh } = mainBox;
+  const mr = mx+mw, mb2 = my+mh;
+  for (let i = 0; i < N; i++) {
+    // clamp to main box
+    if (X[i] < mx) X[i] = mx; if (X[i] > mr) X[i] = mr;
+    if (Y[i] < my) Y[i] = my; if (Y[i] > mb2) Y[i] = mb2;
+    // push out of inner box along shortest-axis normal
+    if (!CFG.innerEnabled) continue;
+    const hw = ib.w*0.5, hh = ib.h*0.5;
+    const dx = X[i] - ib.cx, dy = Y[i] - ib.cy;
+    const ox = hw - Math.abs(dx), oy = hh - Math.abs(dy);
+    if (ox > 0 && oy > 0) { // inside
+      if (ox < oy) X[i] = ib.cx + (dx >= 0 ? hw : -hw);
+      else         Y[i] = ib.cy + (dy >= 0 ? hh : -hh);
+    }
+  }
+}
+
+// === simulation time ===
+let simTime = 0;
+
+// === inner box update ===
+function updateInnerBox(t) {
+  if (!CFG.innerEnabled) { ib.cx = ib.cx0; ib.cy = ib.cy0; ib.vx = 0; ib.vy = 0; return; }
+  const hw = ib.w*0.5, hh = ib.h*0.5;
+  const minCx = mainBox.x + hw, maxCx = mainBox.x + mainBox.w - hw;
+  const minCy = mainBox.y + hh, maxCy = mainBox.y + mainBox.h - hh;
+  const ax = CFG.ax, ay = CFG.ay;
+  const wx = TAU * CFG.fx, wy = TAU * CFG.fy;
+  const raw_cx = ib.cx0 + ax * (Math.sin(wx * t + CFG.phix) - 1.0);
+  const raw_cy = ib.cy0 + ay * (Math.sin(wy * t + CFG.phiy) - 1.0);
+  ib.cx = Math.max(minCx, Math.min(maxCx, raw_cx));
+  ib.cy = Math.max(minCy, Math.min(maxCy, raw_cy));
+  ib.vx = ax * wx * Math.cos(wx * t + CFG.phix);
+  ib.vy = ay * wy * Math.cos(wy * t + CFG.phiy);
+  // zero velocity in clamped axis so particles aren't pushed through the wall
+  if (raw_cx < minCx && ib.vx < 0) ib.vx = 0;
+  if (raw_cx > maxCx && ib.vx > 0) ib.vx = 0;
+  if (raw_cy < minCy && ib.vy < 0) ib.vy = 0;
+  if (raw_cy > maxCy && ib.vy > 0) ib.vy = 0;
+}
+
+// === inner-box collisions ===
+function collideInnerBox() {
+  if (!CFG.innerEnabled) return;
+  const hw = ib.w*0.5, hh = ib.h*0.5;
+  const ibvx = ib.vx, ibvy = ib.vy;
+  for (let i = 0; i < N; i++) {
+    const dx = X[i] - ib.cx, dy = Y[i] - ib.cy;
+    const ox = hw - Math.abs(dx), oy = hh - Math.abs(dy);
+    if (ox <= 0 || oy <= 0) continue; // outside — skip
+    // inside (swept or corner): push out along shortest-axis normal
+    let nx = 0, ny = 0;
+    if (ox <= oy) {
+      nx = dx >= 0 ? 1 : -1;
+      X[i] = ib.cx + nx * (hw + 0.5);
+    } else {
+      ny = dy >= 0 ? 1 : -1;
+      Y[i] = ib.cy + ny * (hh + 0.5);
+    }
+    // reflect in box reference frame
+    const vrx = VX[i] - ibvx, vry = VY[i] - ibvy;
+    const vn = vrx*nx + vry*ny;
+    if (vn < 0) { VX[i] -= 2*vn*nx; VY[i] -= 2*vn*ny; }
+  }
+}
+
+// === physics update ===
+function update(dt) {
+  if (dt <= 0) return;
+  simTime += dt;
+  updateInnerBox(simTime);
+  collideWalls(dt);
+  collideInnerBox();
+}
+
+// === wall collisions ===
+function collideWalls(dt) {
+  const mx = mainBox.x, my = mainBox.y;
+  const mr = mx + mainBox.w, mb = my + mainBox.h;
+  let impulse = 0;
+  for (let i = 0; i < N; i++) {
+    X[i] += VX[i] * dt;
+    Y[i] += VY[i] * dt;
+    if (X[i] < mx) { X[i] = mx; if (VX[i] < 0) { impulse += -2*VX[i]; VX[i] = -VX[i]; } }
+    else if (X[i] > mr) { X[i] = mr; if (VX[i] > 0) { impulse += 2*VX[i]; VX[i] = -VX[i]; } }
+    if (Y[i] < my) { Y[i] = my; if (VY[i] < 0) { impulse += -2*VY[i]; VY[i] = -VY[i]; } }
+    else if (Y[i] > mb) { Y[i] = mb; if (VY[i] > 0) { impulse += 2*VY[i]; VY[i] = -VY[i]; } }
+  }
+  bufPush(gpBuf, gpState, performance.now()*0.001, impulse);
+}
+
+// === selection ===
+const sel = { active: false, dragging: false, x:0, y:0, w:0, h:0, x0:0, y0:0 };
+
+function selClear() { sel.active = false; sel.dragging = false; }
+
+function canvasXY(e) {
+  const r = canvas.getBoundingClientRect();
+  return [e.clientX - r.left, e.clientY - r.top];
+}
+
+// normalize so w,h >= 0; clamp to canvas
+function selNormalize() {
+  let x = Math.min(sel.x0, sel._x1), y = Math.min(sel.y0, sel._y1);
+  let x2 = Math.max(sel.x0, sel._x1), y2 = Math.max(sel.y0, sel._y1);
+  // clamp to canvas bounds
+  x  = Math.max(0, Math.min(canvas.width,  x));
+  y  = Math.max(0, Math.min(canvas.height, y));
+  x2 = Math.max(0, Math.min(canvas.width,  x2));
+  y2 = Math.max(0, Math.min(canvas.height, y2));
+  sel.x = x; sel.y = y; sel.w = x2-x; sel.h = y2-y;
+}
+
+canvas.addEventListener('mousedown', e => {
+  if (e.button !== 0) return;
+  const [cx, cy] = canvasXY(e);
+  sel.x0 = cx; sel.y0 = cy; sel._x1 = cx; sel._y1 = cy;
+  sel.dragging = true; sel.active = false;
+  // clear immediately so old data never leaks into the new selection
+  entState[0]=0; entState[1]=0; lvState[0]=0; lvState[1]=0;
+  sSpdState[0]=0; sSpdState[1]=0; sKEState[0]=0; sKEState[1]=0; sPktState[0]=0; sPktState[1]=0;
+  prevInside.fill(0);
+  e.preventDefault();
+});
+canvas.addEventListener('mousemove', e => {
+  if (!sel.dragging) return;
+  const [cx, cy] = canvasXY(e);
+  sel._x1 = cx; sel._y1 = cy;
+  selNormalize();
+});
+canvas.addEventListener('mouseup', e => {
+  if (!sel.dragging) return;
+  const [cx, cy] = canvasXY(e);
+  sel._x1 = cx; sel._y1 = cy;
+  selNormalize();
+  sel.dragging = false;
+  sel.active = sel.w > 2 && sel.h > 2; // ignore tiny accidental clicks
+  if (!sel.active) selClear();
+  // clear all selection history when selection is redrawn
+  entState[0]=0; entState[1]=0; lvState[0]=0; lvState[1]=0;
+  sSpdState[0]=0; sSpdState[1]=0; sKEState[0]=0; sKEState[1]=0; sPktState[0]=0; sPktState[1]=0;
+  prevInside.fill(0);
+});
+canvas.addEventListener('contextmenu', e => { e.preventDefault(); selClear(); });
+window.addEventListener('keydown', e => { if (e.key === 'Escape') selClear(); });
+
+function drawSelection() {
+  if (!sel.active && !sel.dragging) return;
+  ctx.save();
+  ctx.fillStyle = 'rgba(80,160,255,0.10)';
+  ctx.fillRect(sel.x, sel.y, sel.w, sel.h);
+  ctx.strokeStyle = 'rgba(80,160,255,0.85)';
+  ctx.lineWidth = 1;
+  ctx.setLineDash([4, 3]);
+  ctx.strokeRect(sel.x + 0.5, sel.y + 0.5, sel.w, sel.h);
+  ctx.setLineDash([]);
+  ctx.restore();
+}
+
+// === stats (single O(N) pass for global + selection) ===
+function computeStats(wallNow) {
+  let gSumSpd = 0, gSumKE = 0;
+  let sCount = 0, sSumSpd = 0, sSumKE = 0;
+  let enteredNow = 0, leftNow = 0;
+  const hasSel = sel.active;
+  const sx = sel.x, sy = sel.y, sx2 = sel.x+sel.w, sy2 = sel.y+sel.h;
+  for (let i = 0; i < N; i++) {
+    const vx2 = VX[i]*VX[i], vy2 = VY[i]*VY[i];
+    const spd2 = vx2 + vy2, spd = Math.sqrt(spd2), ke = 0.5 * spd2;
+    gSumSpd += spd; gSumKE += ke;
+    if (hasSel) {
+      const inside = (X[i] >= sx && X[i] <= sx2 && Y[i] >= sy && Y[i] <= sy2) ? 1 : 0;
+      if (inside) { sCount++; sSumSpd += spd; sSumKE += ke; }
+      if ( inside && !prevInside[i]) enteredNow++;
+      if (!inside &&  prevInside[i]) leftNow++;
+      prevInside[i] = inside;
+    }
+  }
+  // global — push instantaneous snapshots, read back windowed averages
+  const win   = CFG.statsWindow;
+  const area  = mainBox.w * mainBox.h;
+  const perim = 2 * (mainBox.w + mainBox.h);
+  const instGSpd = N > 0 ? gSumSpd / N : 0;
+  const instGKE  = N > 0 ? gSumKE  / N : 0;
+  const instGPkt = area > 0 ? gSumKE / area : 0;
+  bufPush(gSpdBuf, gSpdState, wallNow, instGSpd);
+  bufPush(gKEBuf,  gKEState,  wallNow, instGKE);
+  bufPush(gPktBuf, gPktState, wallNow, instGPkt);
+  const impSum  = bufSum(gpBuf, gpState, wallNow, win);
+  const gpSpan  = _liveSpan; // actual seconds of pressure data accumulated
+  const global = {
+    avgSpd: bufAvg(gSpdBuf, gSpdState, wallNow, win),
+    meanKE: bufAvg(gKEBuf,  gKEState,  wallNow, win),
+    pkt:    bufAvg(gPktBuf, gPktState, wallNow, win),
+    pwf:    (perim > 0 && gpSpan > 0) ? impSum / (perim * gpSpan) : 0,
+  };
+  // selection — push instantaneous snapshots, read back windowed averages
+  let selStats = null;
+  if (hasSel) {
+    bufPush(entBuf, entState, wallNow, enteredNow);
+    bufPush(lvBuf,  lvState,  wallNow, leftNow);
+    const selArea  = sel.w * sel.h;
+    const instSSpd = sCount > 0 ? sSumSpd / sCount : 0;
+    const instSKE  = sCount > 0 ? sSumKE  / sCount : 0;
+    const instSPkt = selArea > 0 ? sSumKE  / selArea : 0;
+    bufPush(sSpdBuf, sSpdState, wallNow, instSSpd);
+    bufPush(sKEBuf,  sKEState,  wallNow, instSKE);
+    bufPush(sPktBuf, sPktState, wallNow, instSPkt);
+    const entSum  = bufSum(entBuf, entState, wallNow, win); const entSpan = _liveSpan;
+    const lvSum   = bufSum(lvBuf,  lvState,  wallNow, win); const lvSpan  = _liveSpan;
+    selStats = {
+      count:   sCount,
+      avgSpd:  bufAvg(sSpdBuf, sSpdState, wallNow, win),
+      meanKE:  bufAvg(sKEBuf,  sKEState,  wallNow, win),
+      pkt:     bufAvg(sPktBuf, sPktState, wallNow, win),
+      entRate: entSpan > 0 ? entSum / entSpan : 0,
+      lvRate:  lvSpan  > 0 ? lvSum  / lvSpan  : 0,
+    };
+  }
+  return { global, selStats };
+}
+
+// === selection stats ===
+const SEL_HTML_ACTIVE = `
+  <div class="stat">Particles (now)<span class="sv" id="sN">—</span></div>
+  <div class="stat"><span id="sSpdLbl">Avg speed (px/s)</span><span class="sv" id="sSpd">—</span></div>
+  <div class="stat"><span id="sKELbl">Mean KE (arb)</span><span class="sv" id="sKE">—</span></div>
+  <div class="stat"><span id="sPktLbl">P kin-theory</span><span class="sv" id="sPkt">—</span></div>
+  <div class="stat"><span id="sEntLbl">Entering</span><span class="sv" id="sEnt">—</span></div>
+  <div class="stat"><span id="sLvLbl">Leaving</span><span class="sv" id="sLv">—</span></div>`;
+let selPanelState = 0; // 0=inactive, 1=active
+
+function ensureSelPanel(active) {
+  if (active && selPanelState !== 1) {
+    document.getElementById('selPanel').innerHTML = SEL_HTML_ACTIVE;
+    selPanelState = 1;
+  } else if (!active && selPanelState !== 0) {
+    document.getElementById('selPanel').innerHTML = '<span class="dim">Draw a rectangle on canvas (drag)</span>';
+    selPanelState = 0;
+  }
+}
+
+
+function updateSelDOM(ss) {
+  ensureSelPanel(!!ss);
+  if (!ss) return;
+  document.getElementById('sN').textContent    = ss.count;
+  document.getElementById('sSpd').textContent  = ss.avgSpd.toFixed(1);
+  document.getElementById('sKE').textContent   = ss.meanKE.toFixed(2);
+  document.getElementById('sPkt').textContent  = ss.pkt.toFixed(3);
+  const wl = winLabel();
+  document.getElementById('sEnt').textContent    = ss.entRate.toFixed(1) + '/s';
+  document.getElementById('sLv').textContent     = ss.lvRate.toFixed(1)  + '/s';
+  document.getElementById('sSpdLbl').textContent = `Avg speed (px/s) ${wl}`;
+  document.getElementById('sKELbl').textContent  = `Mean KE (arb) ${wl}`;
+  document.getElementById('sPktLbl').textContent = `P kin-theory ${wl}`;
+  document.getElementById('sEntLbl').textContent = `Entering ${wl}`;
+  document.getElementById('sLvLbl').textContent  = `Leaving ${wl}`;
+}
+
+// === DOM update ===
+let lastDomUpdate = 0;
+const DOM_HZ = 0.1;
+
+function winLabel() { const w = CFG.statsWindow; return `(${w}s avg)`; }
+
+function updateGlobalDOM(g) {
+  const wl = winLabel();
+  document.getElementById('gN').textContent      = N;
+  document.getElementById('gSpd').textContent    = g.avgSpd.toFixed(1);
+  document.getElementById('gKE').textContent     = g.meanKE.toFixed(2);
+  document.getElementById('gPwf').textContent    = g.pwf.toFixed(3);
+  document.getElementById('gPkt').textContent    = g.pkt.toFixed(3);
+  document.getElementById('gSpdLbl').textContent = `Avg speed (px/s) ${wl}`;
+  document.getElementById('gKELbl').textContent  = `Mean KE (arb) ${wl}`;
+  document.getElementById('gPwfLbl').textContent = `P wall-flux ${wl}`;
+  document.getElementById('gPktLbl').textContent = `P kin-theory ${wl}`;
+}
+
+// === main loop ===
+let prevTime = 0, fps = 0, tickMs = 0;
+let fpsFilter = 0, fpsCount = 0;
+
+function tick(now) {
+  requestAnimationFrame(tick);
+  const wallDt = (now - prevTime) * 0.001; // seconds
+  prevTime = now;
+  const dt = Math.min(wallDt, 0.033) * CFG.timeScale;
+  const physDt = CFG.paused ? 0 : dt;
+
+  const t0 = performance.now();
+  update(physDt);
+  const wallNow = now * 0.001;
+  const { global: g, selStats: ss } = computeStats(wallNow); // single O(N) pass
+  render();
+  tickMs = performance.now() - t0;
+  fpsFilter += wallDt; fpsCount++;
+  if (fpsFilter >= 0.5) { fps = fpsCount / fpsFilter; fpsFilter = 0; fpsCount = 0; }
+  if (wallNow - lastDomUpdate >= DOM_HZ) {
+    lastDomUpdate = wallNow;
+    updateGlobalDOM(g);
+    updateSelDOM(ss);
+  }
+}
+
+// === bootstrap ===
+// initial layout (no particles yet — skip proportional rescale)
+(function firstLayout() {
+  const r = canvas.getBoundingClientRect();
+  canvas.width = Math.floor(r.width); canvas.height = Math.floor(r.height);
+  mainBox = { x: PAD, y: PAD, w: canvas.width - 2*PAD, h: canvas.height - 2*PAD };
+  updateInnerBoxGeometry();
+  ib.cx = ib.cx0; ib.cy = ib.cy0; ib.vx = 0; ib.vy = 0;
+  // set ay default = 0.2 * mainH (plan §7.2) and sync slider
+  CFG.ay = mainBox.h * 0.2;
+  const slAy = document.getElementById('slAy');
+  slAy.max = Math.max(300, Math.round(mainBox.h * 0.45));
+  slAy.value = CFG.ay.toFixed(0);
+  document.getElementById('vAy').textContent = Math.round(CFG.ay);
+})();
+window.addEventListener('resize', resizeCanvas);
+createParticles();
+initImageData();
+render();
+requestAnimationFrame(t => { prevTime = t; requestAnimationFrame(tick); });
+</script>
+</body>
+</html>
