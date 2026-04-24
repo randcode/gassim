@@ -32,7 +32,7 @@ button:hover{background:#383838}
     <div class="sec">
       <h3>Simulation</h3>
       <div class="row"><span class="lbl">N</span><input type="range" id="slN" min="10" max="5000" value="2000" step="10"><input type="number" id="numN" min="10" max="5000" value="2000"></div>
-      <div class="row"><span class="lbl" title="Only affects particles spawned by Reset or N↑; does not alter existing velocities">Spawn spd ×</span><input type="range" id="slSpd" min="0.1" max="10" value="1" step="0.1"><span class="val" id="vSpd">1.0</span></div>
+      <div class="row"><span class="lbl" title="Only affects particles spawned by Reset or N↑; does not alter existing velocities">Spawn spd ×</span><input type="range" id="slSpd" min="0.1" max="10" value="10" step="0.1"><span class="val" id="vSpd">10.0</span></div>
       <div class="row"><span class="lbl">Time ×</span><input type="range" id="slTime" min="0.1" max="3" value="1" step="0.1"><span class="val" id="vTime">1.0</span></div>
       <div class="row"><span class="lbl">Stats win (s)</span><input type="range" id="slWin" min="1" max="100" value="1" step="1"><span class="val" id="vWin">1</span></div>
       <div class="btns"><button id="btnPause">Pause</button><button id="btnReset">Reset</button></div>
@@ -44,9 +44,9 @@ button:hover{background:#383838}
       <div class="row"><span class="lbl">W frac</span><input type="range" id="slIW" min="0.05" max="0.9" value="0.5" step="0.01"><span class="val" id="vIW">0.50</span></div>
       <div class="row"><span class="lbl">H frac</span><input type="range" id="slIH" min="0.05" max="0.9" value="0.5" step="0.01"><span class="val" id="vIH">0.50</span></div>
       <div class="row"><span class="lbl">ax (px)</span><input type="range" id="slAx" min="0" max="300" value="0" step="1"><span class="val" id="vAx">0</span></div>
-      <div class="row"><span class="lbl">ay (px)</span><input type="range" id="slAy" min="0" max="300" value="0" step="1"><span class="val" id="vAy">0</span></div>
+      <div class="row"><span class="lbl">ay (px)</span><input type="range" id="slAy" min="0" max="300" value="24" step="1"><span class="val" id="vAy">24</span></div>
       <div class="row"><span class="lbl">fx (Hz)</span><input type="range" id="slFx" min="0" max="5" value="0" step="0.1"><span class="val" id="vFx">0.0</span></div>
-      <div class="row"><span class="lbl">fy (Hz)</span><input type="range" id="slFy" min="0" max="5" value="1" step="0.1"><span class="val" id="vFy">1.0</span></div>
+      <div class="row"><span class="lbl">fy (Hz)</span><input type="range" id="slFy" min="0" max="5" value="0.1" step="0.1"><span class="val" id="vFy">0.1</span></div>
       <div class="row"><span class="lbl">φx (rad)</span><input type="range" id="slPhix" min="0" max="6.283" value="0" step="0.05"><span class="val" id="vPhix">0.00</span></div>
       <div class="row"><span class="lbl">φy (rad)</span><input type="range" id="slPhiy" min="0" max="6.283" value="0" step="0.05"><span class="val" id="vPhiy">0.00</span></div>
     </div>
@@ -60,9 +60,9 @@ button:hover{background:#383838}
       <div class="stat"><span id="gPktLbl">P kin-theory</span><span class="sv" id="gPkt">—</span></div>
     </div>
 
-    <div class="sec">
+    <div class="sec" id="selSection" style="display:none">
       <h3>Selection Stats</h3>
-      <div id="selPanel"><span class="dim">Draw a rectangle on canvas (drag)</span></div>
+      <div id="selPanel"></div>
     </div>
 
   </div>
@@ -76,10 +76,10 @@ const TAU = Math.PI * 2;
 
 // === config ===
 const CFG = {
-  N: 2000, speedScale: 1.0, timeScale: 1.0, paused: false,
+  N: 2000, speedScale: 10.0, timeScale: 1.0, paused: false,
   innerEnabled: true, innerWFrac: 0.5, innerHFrac: 0.5,
-  ax: 0, ay: 0, fx: 0, fy: 1, phix: 0, phiy: 0,
-  statsWindow: 1, // seconds for pressure / enter / leave averaging
+  ax: 0, ay: 24, fx: 0, fy: 0.1, phix: 0, phiy: 0,
+  statsWindow: 1,
 };
 
 // === canvas / boxes ===
@@ -462,7 +462,11 @@ function collideWalls(dt) {
 // === selection ===
 const sel = { active: false, dragging: false, x:0, y:0, w:0, h:0, x0:0, y0:0 };
 
-function selClear() { sel.active = false; sel.dragging = false; }
+function selClear() {
+  sel.active = false; sel.dragging = false;
+  lastSS = null;
+  ensureSelPanel(false);
+}
 
 function canvasXY(e) {
   const r = canvas.getBoundingClientRect();
@@ -528,6 +532,34 @@ function drawSelection() {
 }
 
 // === stats (single O(N) pass for global + selection) ===
+// Returns the overlap area of two axis-aligned rectangles.
+// Each rect is {x, y, w, h} (top-left origin).
+function rectIntersectArea(ax, ay, aw, ah, bx, by, bw, bh) {
+  const ox = Math.max(0, Math.min(ax + aw, bx + bw) - Math.max(ax, bx));
+  const oy = Math.max(0, Math.min(ay + ah, by + bh) - Math.max(ay, by));
+  return ox * oy;
+}
+
+// Effective gas area: main box minus the inner box (when it exists).
+function gasArea() {
+  const a = mainBox.w * mainBox.h;
+  if (!CFG.innerEnabled) return a;
+  const ibHalf = { x: ib.cx - ib.w * 0.5, y: ib.cy - ib.h * 0.5, w: ib.w, h: ib.h };
+  return a - rectIntersectArea(mainBox.x, mainBox.y, mainBox.w, mainBox.h,
+                               ibHalf.x,  ibHalf.y,  ibHalf.w,  ibHalf.h);
+}
+
+// Effective area covered by the selection rectangle (clamped to gas space).
+function selGasArea() {
+  const mbIsect = rectIntersectArea(mainBox.x, mainBox.y, mainBox.w, mainBox.h,
+                                    sel.x, sel.y, sel.w, sel.h);
+  if (!CFG.innerEnabled) return mbIsect;
+  const ibHalf = { x: ib.cx - ib.w * 0.5, y: ib.cy - ib.h * 0.5, w: ib.w, h: ib.h };
+  const ibIsect = rectIntersectArea(ibHalf.x, ibHalf.y, ibHalf.w, ibHalf.h,
+                                    sel.x, sel.y, sel.w, sel.h);
+  return mbIsect - ibIsect;
+}
+
 function computeStats(wallNow) {
   let gSumSpd = 0, gSumKE = 0;
   let sCount = 0, sSumSpd = 0, sSumKE = 0;
@@ -548,7 +580,7 @@ function computeStats(wallNow) {
   }
   // global — push instantaneous snapshots, read back windowed averages
   const win   = CFG.statsWindow;
-  const area  = mainBox.w * mainBox.h;
+  const area  = gasArea(); // exclude inner box volume
   const perim = 2 * (mainBox.w + mainBox.h);
   const instGSpd = N > 0 ? gSumSpd / N : 0;
   const instGKE  = N > 0 ? gSumKE  / N : 0;
@@ -569,7 +601,7 @@ function computeStats(wallNow) {
   if (hasSel) {
     bufPush(entBuf, entState, wallNow, enteredNow);
     bufPush(lvBuf,  lvState,  wallNow, leftNow);
-    const selArea  = sel.w * sel.h;
+    const selArea  = selGasArea(); // exclude inner box overlap from selection area
     const instSSpd = sCount > 0 ? sSumSpd / sCount : 0;
     const instSKE  = sCount > 0 ? sSumKE  / sCount : 0;
     const instSPkt = selArea > 0 ? sSumKE  / selArea : 0;
@@ -598,14 +630,16 @@ const SEL_HTML_ACTIVE = `
   <div class="stat"><span id="sPktLbl">P kin-theory</span><span class="sv" id="sPkt">—</span></div>
   <div class="stat"><span id="sEntLbl">Entering</span><span class="sv" id="sEnt">—</span></div>
   <div class="stat"><span id="sLvLbl">Leaving</span><span class="sv" id="sLv">—</span></div>`;
-let selPanelState = 0; // 0=inactive, 1=active
+let selPanelState = 0; // 0=hidden, 1=active
 
 function ensureSelPanel(active) {
   if (active && selPanelState !== 1) {
     document.getElementById('selPanel').innerHTML = SEL_HTML_ACTIVE;
+    document.getElementById('selSection').style.display = '';
     selPanelState = 1;
   } else if (!active && selPanelState !== 0) {
-    document.getElementById('selPanel').innerHTML = '<span class="dim">Draw a rectangle on canvas (drag)</span>';
+    document.getElementById('selSection').style.display = 'none';
+    document.getElementById('selPanel').innerHTML = '';
     selPanelState = 0;
   }
 }
@@ -650,6 +684,7 @@ function updateGlobalDOM(g) {
 // === main loop ===
 let prevTime = 0, fps = 0, tickMs = 0;
 let fpsFilter = 0, fpsCount = 0;
+let lastG = null, lastSS = null;
 
 function tick(now) {
   requestAnimationFrame(tick);
@@ -661,15 +696,18 @@ function tick(now) {
   const t0 = performance.now();
   update(physDt);
   const wallNow = now * 0.001;
-  const { global: g, selStats: ss } = computeStats(wallNow); // single O(N) pass
+  if (!CFG.paused) {
+    const result = computeStats(wallNow);
+    lastG = result.global; lastSS = result.selStats;
+  }
   render();
   tickMs = performance.now() - t0;
   fpsFilter += wallDt; fpsCount++;
   if (fpsFilter >= 0.5) { fps = fpsCount / fpsFilter; fpsFilter = 0; fpsCount = 0; }
   if (wallNow - lastDomUpdate >= DOM_HZ) {
     lastDomUpdate = wallNow;
-    updateGlobalDOM(g);
-    updateSelDOM(ss);
+    if (lastG) updateGlobalDOM(lastG);
+    if (lastSS) updateSelDOM(lastSS);
   }
 }
 
@@ -681,12 +719,8 @@ function tick(now) {
   mainBox = { x: PAD, y: PAD, w: canvas.width - 2*PAD, h: canvas.height - 2*PAD };
   updateInnerBoxGeometry();
   ib.cx = ib.cx0; ib.cy = ib.cy0; ib.vx = 0; ib.vy = 0;
-  // set ay default = 0.2 * mainH (plan §7.2) and sync slider
-  CFG.ay = mainBox.h * 0.2;
-  const slAy = document.getElementById('slAy');
-  slAy.max = Math.max(300, Math.round(mainBox.h * 0.45));
-  slAy.value = CFG.ay.toFixed(0);
-  document.getElementById('vAy').textContent = Math.round(CFG.ay);
+  // extend ay slider max to fit canvas
+  document.getElementById('slAy').max = Math.max(300, Math.round(mainBox.h * 0.45));
 })();
 window.addEventListener('resize', resizeCanvas);
 createParticles();
